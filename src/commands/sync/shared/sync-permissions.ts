@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { SynchronizationStep } from "../../../util/synchronization-step";
 import { getEnvDirectory, logger } from "../../../util/utils";
+import { getSyncFileName } from "./naming";
 import { SharedSyncData } from "../sync-command";
 import { OneCXValuesSpecification } from "../types";
 
@@ -11,6 +12,8 @@ export interface SyncPermissionsParams extends SharedSyncData {
   roleName: string;
   assignmentsFilePrefix?: string;
 }
+
+const DEFAULT_ASSIGNMENTS_PREFIX = "onecx-local-env";
 
 export class SyncPermissions
   implements SynchronizationStep<SyncPermissionsParams>
@@ -30,7 +33,7 @@ export class SyncPermissions
       );
       return;
     }
-    const fileName = `${params.productName}_${params.appName}.json`;
+    const fileName = getSyncFileName(params.productName, params.appName);
     const filePath = path.join(importsDir, fileName);
 
     const permissionFile: {
@@ -61,9 +64,11 @@ export class SyncPermissions
 
     // Sync assignments
     const assignmentsDir = getEnvDirectory("./onecx-data/permission-assignment", env);
+    const assignmentsFilePrefix =
+      params.assignmentsFilePrefix ?? DEFAULT_ASSIGNMENTS_PREFIX;
     const assignmentsFilePath = getAssignmentsFilePath(
       assignmentsDir,
-      params.assignmentsFilePrefix ?? "onecx-local-env",
+      assignmentsFilePrefix,
       params.productName
     );
 
@@ -71,7 +76,7 @@ export class SyncPermissions
     if (!fs.existsSync(assignmentsFilePath)) {
       // Create new assignments structure and file
       assignments = {
-        id: `${params.assignmentsFilePrefix}-import-assignments-${params.productName}`,
+        id: `${assignmentsFilePrefix}-import-assignments-${params.productName}`,
         assignments: {},
       };
       fs.writeFileSync(
@@ -122,7 +127,7 @@ export class SyncPermissions
     { env, dry, ...params }: SyncPermissionsParams
   ): void {
     const importsDir = getEnvDirectory("./onecx-data/permission", env);
-    const fileName = `${params.productName}_${params.appName}.json`;
+    const fileName = getSyncFileName(params.productName, params.appName);
     const filePath = path.join(importsDir, fileName);
 
     if (fs.existsSync(filePath)) {
@@ -138,50 +143,54 @@ export class SyncPermissions
     const assignmentsDir = getEnvDirectory("./onecx-data/permission-assignment", env);
     const assignmentsFilePath = getAssignmentsFilePath(
       assignmentsDir,
-      params.assignmentsFilePrefix ?? "",
+      params.assignmentsFilePrefix ?? DEFAULT_ASSIGNMENTS_PREFIX,
       params.productName
     );
 
+    // UIs that never had permissions (or were removed by an older version)
+    // may not have an assignments file at all. Throwing here would abort the
+    // whole removal flow, so a missing file is simply skipped.
     if (!fs.existsSync(assignmentsFilePath)) {
-      throw new Error(
-        `Assignments file not found at path: ${assignmentsFilePath}`
+      logger.info(
+        `No assignments file at ${assignmentsFilePath}. Skipping assignments removal.`
       );
-    }
+    } else {
+      const assignmentsFile = fs.readFileSync(assignmentsFilePath, "utf8");
+      const assignments = JSON.parse(assignmentsFile);
 
-    const assignmentsFile = fs.readFileSync(assignmentsFilePath, "utf8");
-    const assignments = JSON.parse(assignmentsFile);
-
-    if (
-      assignments.assignments?.[params.productName]?.[params.appName]?.[
-        params.roleName
-      ]
-    ) {
-      if (dry) {
-        logger.info(
-          `Dry Run: Would remove assignments for role ${params.roleName} in UI ${params.appName} for product ${params.productName}`
-        );
-      } else {
-        // Delete assignments for role
-        delete assignments.assignments[params.productName][params.appName][
+      if (
+        assignments.assignments?.[params.productName]?.[params.appName]?.[
           params.roleName
-        ];
-        // Cleanup empty sections
-        if (
-          Object.keys(
-            assignments.assignments[params.productName][params.appName]
-          ).length === 0
-        ) {
-          delete assignments.assignments[params.productName][params.appName];
+        ]
+      ) {
+        if (dry) {
+          logger.info(
+            `Dry Run: Would remove assignments for role ${params.roleName} in UI ${params.appName} for product ${params.productName}`
+          );
+        } else {
+          // Delete assignments for role
+          delete assignments.assignments[params.productName][params.appName][
+            params.roleName
+          ];
+          // Cleanup empty sections
+          if (
+            Object.keys(
+              assignments.assignments[params.productName][params.appName]
+            ).length === 0
+          ) {
+            delete assignments.assignments[params.productName][params.appName];
+          }
+          if (
+            Object.keys(assignments.assignments[params.productName]).length ===
+            0
+          ) {
+            delete assignments.assignments[params.productName];
+          }
+          fs.writeFileSync(
+            assignmentsFilePath,
+            JSON.stringify(assignments, null, 2)
+          );
         }
-        if (
-          Object.keys(assignments.assignments[params.productName]).length === 0
-        ) {
-          delete assignments.assignments[params.productName];
-        }
-        fs.writeFileSync(
-          assignmentsFilePath,
-          JSON.stringify(assignments, null, 2)
-        );
       }
     }
 

@@ -2,7 +2,8 @@ import fs from "fs";
 import path from "path";
 import { SynchronizationStep } from "../../../util/synchronization-step";
 import { getEnvDirectory, logger } from "../../../util/utils";
-import { OneCXValuesSpecification } from "../types";
+import { getSyncFileName } from "../shared/naming";
+import { MicrofrontendSpecification, OneCXValuesSpecification } from "../types";
 import { SyncUIData } from "./sync-ui";
 
 export interface SyncMicrofrontendsparams extends SyncUIData {
@@ -32,7 +33,7 @@ export class SyncMicrofrontends implements SynchronizationStep<SyncMicrofrontend
     const defaultShareScope = values.operator.microfrontend.spec?.shareScope;
 
     for (const [key, spec] of Object.entries(microfrontends)) {
-      const fileName = `${params.productName}_${spec.remoteName}_${key}.json`;
+      const fileName = getSyncFileName(params.productName, params.uiName, key);
       const filePath = path.join(importsDirectory, fileName);
 
       let remotePath = `/mfe/${spec.remoteName}/`;
@@ -42,7 +43,7 @@ export class SyncMicrofrontends implements SynchronizationStep<SyncMicrofrontend
 
       const jsonContent = {
         appVersion: "xxx",
-        appName: spec.remoteName,
+        appName: params.uiName,
         description: spec.description,
         remoteBaseUrl: remotePath,
         remoteEntry: `${remotePath}${spec.entrySuffix ?? defaultEntrySuffix}`,
@@ -103,19 +104,59 @@ export class SyncMicrofrontends implements SynchronizationStep<SyncMicrofrontend
 
     const microfrontends = values.operator.microfrontend.specs;
 
-    for (const key of Object.keys(microfrontends)) {
-      const fileName = `${params.productName}_${params.uiName}_${key}.json`;
-      const filePath = path.join(importsDirectory, fileName);
-
-      if (fs.existsSync(filePath)) {
-        if (dry) {
-          logger.info(`Dry Run: Would remove ${filePath}`);
-        } else {
-          fs.unlinkSync(filePath);
+    for (const [key, spec] of Object.entries(microfrontends)) {
+      const currentFileName = getSyncFileName(
+        params.productName,
+        params.uiName,
+        key,
+      );
+      // Legacy file name written by versions before the uiName standardization
+      const legacyFileName =
+        spec.remoteName && spec.remoteName !== params.uiName
+          ? getSyncFileName(params.productName, spec.remoteName, key)
+          : undefined;
+      for (const fileName of [currentFileName, legacyFileName]) {
+        if (!fileName) {
+          continue;
+        }
+        const filePath = path.join(importsDirectory, fileName);
+        if (fs.existsSync(filePath)) {
+          // The legacy file name may belong to a different UI synced for the
+          // same product (its uiName equals this spec's remoteName and the
+          // spec key matches), so only delete it when its content matches the
+          // spec being removed. Identical content in another UI's file cannot
+          // be distinguished and would still be removed.
+          if (fileName === legacyFileName && !matchesLegacySpec(filePath, spec)) {
+            logger.warning(
+              `Skipping ${filePath}: content does not match the microfrontend spec being removed.`,
+            );
+            continue;
+          }
+          if (dry) {
+            logger.info(`Dry Run: Would remove ${filePath}`);
+          } else {
+            fs.unlinkSync(filePath);
+          }
         }
       }
     }
 
     logger.info("Microfrontends removed successfully.");
+  }
+}
+
+function matchesLegacySpec(
+  filePath: string,
+  spec: MicrofrontendSpecification,
+): boolean {
+  try {
+    const content = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return (
+      content.remoteName === spec.remoteName &&
+      content.exposedModule === spec.exposedModule &&
+      content.tagName === spec.tagName
+    );
+  } catch {
+    return false;
   }
 }
